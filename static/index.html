@@ -60,30 +60,30 @@
     font-weight: 700; text-decoration: none; }
   li a:hover, li button:hover { background: #ffdd9f; }
   li a:focus-visible, li button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
-  /* Màn hình ngang: khung nằm bên trái */
+  /* Màn hình ngang: ảnh thu nhỏ ở giữa, khung nằm ngay dưới, nền là ảnh làm mờ */
+  .photo { display: none; }
   @media (min-width: 640px) and (min-aspect-ratio: 11/10) {
-    body::before { background-position: center 35%; }
-    main { justify-content: flex-start; width: calc(clamp(264px, 27vw, 400px) + max(16px, env(safe-area-inset-left)));
-      max-width: none; margin: 0; padding-right: 0; }
-    li { flex-wrap: wrap; padding: 14px 16px; }
-    .info { flex-basis: 100%; }
-    li a, li button { flex: 1; text-align: center; }
+    body::before { background-position: center; filter: blur(36px) brightness(.65); transform: scale(1.15); }
+    .photo { display: block; border-radius: 28px; background: url(/background.webp) center 68% / cover no-repeat;
+      box-shadow: 0 20px 60px rgb(10 6 3 / .5); }
+    main { justify-content: flex-start; padding-top: clamp(16px, 5vh, 56px); padding-bottom: 32px; }
+    .photo { flex: none; height: clamp(240px, 48vh, 460px); }
+    .panel { margin: -48px 20px 0; }
+    ul { margin: 0 20px; }
   }
-  @media (min-width: 640px) and (min-aspect-ratio: 11/10) and (min-height: 560px) {
-    #drop { flex-direction: column; justify-content: center; text-align: center; padding: 28px 16px; }
-    .face { width: 84px; height: 72px; }
-  }
-  @media (min-width: 1200px) and (min-aspect-ratio: 11/10) and (min-height: 560px) {
-    main { padding-top: 32px; padding-left: 32px; width: calc(clamp(264px, 27vw, 400px) + 32px); }
-    .panel { padding: 20px; }
-    h1 { font-size: 30px; margin-bottom: 16px; }
-    #drop { padding: 36px 16px; }
+  /* Điện thoại xoay ngang: ảnh bên trái, khung bên phải */
+  @media (min-width: 640px) and (min-aspect-ratio: 11/10) and (max-height: 520px) {
+    main { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: auto 1fr; column-gap: 16px;
+      max-width: 800px; padding-top: 16px; padding-bottom: 16px; }
+    .photo { grid-row: 1 / 3; position: sticky; top: 16px; height: calc(100vh - 32px); height: calc(100dvh - 32px); background-position: 62% center; }
+    .panel, ul { margin: 0; }
   }
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
 </head>
 <body>
 <main>
+  <div class="photo" aria-hidden="true"></div>
   <div class="panel">
   <h1>Chuyển file CAJ</h1>
   <fieldset class="formats">
