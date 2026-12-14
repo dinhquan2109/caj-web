@@ -49,6 +49,8 @@
   .error .status { color: var(--error); }
   .busy .status::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px;
     border-radius: 50%; background: var(--glow); animation: pulse 1.1s ease-in-out infinite alternate; }
+  .source { display: inline-block; padding: 4px 12px; border-radius: 10px; background: var(--glass); color: var(--muted); font-size: 14px; }
+  .source:hover { color: var(--text); }
   @keyframes pulse { to { opacity: .25; } }
   li a, li button { flex: none; border: 0; font-size: 16px; cursor: pointer; padding: 9px 16px; border-radius: 12px; background: var(--glow); color: var(--ink);
     font-weight: 700; text-decoration: none; }
@@ -94,6 +96,7 @@
   </label>
   </div>
   <ul id="list" aria-live="polite"></ul>
+  <a class="source" href="https://github.com/dinhquan2109/caj-web">Mã nguồn</a>
 </main>
 <script>
 const drop = document.getElementById('drop'), input = document.getElementById('file'), list = document.getElementById('list');
