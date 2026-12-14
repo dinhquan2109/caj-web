@@ -8,7 +8,7 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
   :root { color-scheme: dark;
-    --glass: rgb(34 25 19 / .16); --text: #fbf3e7; --muted: #f0e4d3; --line: rgb(251 243 231 / .28);
+    --glass: rgb(34 25 19 / .38); --text: #fbf3e7; --muted: #f0e4d3; --line: rgb(251 243 231 / .28);
     --glow: #ffcf7d; --ink: #2b1c0e; --error: #ffb4a0; }
   * { box-sizing: border-box; }
   html { background: #2a211b; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
@@ -22,7 +22,7 @@
     min-height: 100vh; min-height: 100dvh; margin: 0 auto;
     padding: 16px max(16px, env(safe-area-inset-right)) max(8vh, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
   .panel, li { background: var(--glass); border: 1px solid var(--line);
-    -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px);
+    -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
     text-shadow: 0 1px 2px rgb(20 12 6 / .9), 0 0 10px rgb(20 12 6 / .7); }
   .panel { padding: 16px; border-radius: 24px; }
   h1 { margin: 0 0 12px; padding: 0 4px; font-size: 24px; line-height: 1.2; font-weight: 700; }
@@ -62,18 +62,23 @@
     font-weight: 700; text-decoration: none; text-shadow: none; }
   li a:hover, li button:hover { background: #ffdd9f; }
   li a:focus-visible, li button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
-  /* Màn hình ngang: thấy trọn ảnh ở giữa, hai bên là chính ảnh đó làm mờ */
-  @media (min-aspect-ratio: 11/10) {
-    body::before { background-position: center; filter: blur(36px) brightness(.65); transform: scale(1.15); }
-    body::after { content: ""; position: fixed; z-index: -1; top: 0; left: 50%; transform: translateX(-50%);
-      height: 100vh; height: 100lvh; aspect-ratio: 1284 / 1320; background: url(/background.webp) center / cover no-repeat;
-      -webkit-mask-image: linear-gradient(to right, transparent, #000 14%, #000 86%, transparent);
-      mask-image: linear-gradient(to right, transparent, #000 14%, #000 86%, transparent); }
+  /* iPad, máy tính, điện thoại xoay ngang: ảnh phủ kín, khung to ở giữa phía trên */
+  @media (min-width: 640px) {
+    body::before { background-position: center 35%; }
+    main { justify-content: flex-start; max-width: 672px; padding-top: max(16px, env(safe-area-inset-top)); padding-bottom: 24px; }
   }
-  /* Điện thoại xoay ngang: ảnh bên trái, khung bên phải */
-  @media (min-aspect-ratio: 11/10) and (max-height: 520px) {
-    body::after { left: env(safe-area-inset-left); transform: none; }
-    main { justify-content: flex-start; max-width: 480px; margin-left: calc(88vh + env(safe-area-inset-left)); padding: 16px max(16px, env(safe-area-inset-right)) 16px 0; }
+  @media (min-width: 1200px) and (min-height: 640px) {
+    main { max-width: 792px; padding-top: 40px; }
+    .panel { padding: 24px; border-radius: 28px; }
+    h1 { font-size: 30px; margin-bottom: 16px; }
+    .formats { margin-bottom: 16px; }
+    .formats span { padding: 12px 0; font-size: 18px; }
+    #drop { padding: 28px 32px; gap: 24px; }
+    .face { width: 84px; height: 72px; }
+    .lead { font-size: 22px; }
+    .hint, .status { font-size: 16px; }
+    li { padding: 16px 16px 16px 24px; }
+    .name { font-size: 18px; }
   }
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
