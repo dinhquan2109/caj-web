@@ -3,7 +3,7 @@
 Web chuyển file CAJ / NH / KDH (CNKI) sang PDF, Word hoặc Text.
 
 - `app.py`: API và trang web (FastAPI)
-- `hn_text.py`: dựng PDF từ file HN/C8 lưu trang dưới dạng chữ, loại caj2pdf không hỗ trợ
+- `hn_text.py`: dựng PDF từ file HN/C8 có trang lưu dưới dạng chữ, kèm hình đặt đúng vị trí, loại caj2pdf không hỗ trợ
 - `vendor/caj2pdf`: [caj2pdf](https://github.com/caj2pdf/caj2pdf) bản `6c4bc32`, giữ nguyên mã gốc
 - `prebuilt/`: thư viện giải mã ảnh JBIG/JBIG2 cho Linux, tạo bằng `build_linux.sh` với [jbig2dec](https://github.com/ArtifexSoftware/jbig2dec) 0.20
 

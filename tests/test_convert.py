@@ -54,11 +54,16 @@ def kdh_file(text):
     return b"KDH " + bytes(250) + bytes(c ^ key[i % 6] for i, c in enumerate(doc.tobytes()))
 
 
-def hn_image_file():
-    """HN hai trang quét: một JPEG, một JBIG2 có ô đen ở góc trên trái."""
-    jpeg = io.BytesIO()
-    Image.new("RGB", (W, H), "orange").save(jpeg, "JPEG", quality=90)
+def jpeg_image(color, size=(W, H), top=None):
+    image, out = Image.new("RGB", size, color), io.BytesIO()
+    if top:
+        image.paste(top, (0, 0, size[0], size[1] // 2))
+    image.save(out, "JPEG", quality=95)
+    return out.getvalue()
 
+
+def jbig2_image():
+    """Ô đen ở góc trên trái."""
     page = Image.new("1", (W, H), 0)
     page.paste(1, (20, 10, 120, 60))
     tiff = io.BytesIO()
@@ -70,11 +75,14 @@ def hn_image_file():
     def segment(number, kind, data):
         return struct.pack(">IBBBI", number, kind, 0, 1, len(data)) + data
 
-    jbig2 = (struct.pack("<IIIHH", 40, W, H, 1, 1) + bytes(32)
+    return (struct.pack("<IIIHH", 40, W, H, 1, 1) + bytes(32)
              + segment(0, 48, struct.pack(">IIIIBH", W, H, 0, 0, 0, 0))
              + segment(1, 38, struct.pack(">IIIIB", W, H, 0, 0, 0) + b"\x01" + g4))
 
-    images = [(1, jpeg.getvalue()), (3, jbig2)]
+
+def hn_image_file():
+    """HN hai trang quét: một JPEG, một JBIG2."""
+    images = [(1, jpeg_image("orange")), (3, jbig2_image())]
     head = bytearray(0x158)
     head[:6] = b"HN\0\0\x90\x01"
     struct.pack_into("<i", head, 0x90, len(images))
@@ -99,6 +107,33 @@ def c8_text_file(text="教育学中国化"):
     head[0] = 0xC8
     struct.pack_into("<i", head, 0x08, 1)
     return bytes(head) + struct.pack("<iihhii", 0x50 + 20, len(body), 0, 1, 0, 0) + body
+
+
+def text_words(text, x, y):
+    words = [0x8001, y, 0x8002, 0x10A5]
+    for i, char in enumerate(text):
+        words += [x + 108 * i, int.from_bytes(char.encode("gb18030"), "big")]
+    return words
+
+
+def figure_words(x, y, size=(W, H)):
+    return [0x800A, 0, x, y, *(round(n * 2.473) for n in size)] + [0] * 8
+
+
+def c8_mixed_file(pages):
+    """C8 vừa chữ vừa hình. pages: danh sách (các số 16 bit, [(loại, dữ liệu hình)])."""
+    head = bytearray(0x50)
+    head[0] = 0xC8
+    struct.pack_into("<i", head, 0x08, len(pages))
+    position, table, data = 0x50 + 20 * len(pages), b"", b""
+    for number, (words, images) in enumerate(pages, 1):
+        block = struct.pack(f"<{len(words)}H", *words)
+        table += struct.pack("<iihhii", position, len(block), len(images), number, 0, 0)
+        for kind, image in images:
+            block += struct.pack("<iii", kind, position + len(block) + 12, len(image)) + image
+        data += block
+        position += len(block)
+    return bytes(head) + table + data
 
 
 def convert(data, fmt="pdf"):
@@ -145,6 +180,58 @@ def test_text_only_c8(fmt):
     assert info["searchable"] is True
     if fmt == "pdf":
         assert "教育学中国化" in pymupdf.open(stream=content)[0].get_text()
+
+
+def test_figures_are_placed_between_text():
+    above, below = text_words("图片上方", 4756, 5000), text_words("图片下方", 4756, 9000)
+    content, info = ok(c8_mixed_file([
+        (above + figure_words(5000, 5400) + figure_words(5000, 6200) + figure_words(5000, 7000) + below,
+         [(1, jpeg_image("blue", top="red")), (2, jpeg_image("red", top="blue")), (3, jbig2_image())]),
+        (text_words("第二页", 4756, 5000), []),
+    ]))
+    page = pymupdf.open(stream=content)[0]
+    assert (info["pages"], info["missing"], info["unplaced"]) == (2, 0, 0)
+    boxes = [pymupdf.Rect(i["bbox"]) for i in sorted(page.get_image_info(), key=lambda i: i["bbox"][1])]
+    first, last = page.search_for("图片上方")[0], page.search_for("图片下方")[0]
+    assert len(boxes) == 3
+    assert first.y1 < boxes[0].y0 and boxes[2].y1 < last.y0
+    # Khoảng cách trong PDF đúng bằng khoảng cách trong file.
+    assert boxes[1].y0 - boxes[0].y0 == pytest.approx(800 / 10.3, abs=0.1)
+    assert boxes[0].width == pytest.approx(W * 72 / 300, abs=0.5)
+    pixmap = page.get_pixmap(dpi=300)
+    at = lambda box, x, y: pixmap.pixel(int((box.x0 + x * box.width) * 300 / 72), int((box.y0 + y * box.height) * 300 / 72))
+    for box in boxes[:2]:  # hình loại 2 lưu lộn ngược phải được lật lại
+        assert at(box, 0.5, 0.2)[0] > 200 and at(box, 0.5, 0.8)[2] > 200
+    assert at(boxes[2], 0.2, 0.17) == (0, 0, 0) and at(boxes[2], 0.2, 0.75) == (255, 255, 255)
+
+
+def test_every_page_with_figure_keeps_text():
+    """Trước đây file mà trang nào cũng có hình bị coi là file quét."""
+    page = (text_words("有图有字", 4756, 5000) + figure_words(5000, 5400), [(1, jpeg_image("red"))])
+    data = c8_mixed_file([page, page])
+    assert "有图有字" in pymupdf.open(stream=ok(data)[0])[1].get_text()
+    import docx
+    document = docx.Document(io.BytesIO(ok(data, "docx")[0]))
+    assert "有图有字" in "".join(p.text for p in document.paragraphs) and len(document.inline_shapes) == 2
+
+
+def test_scanned_page_inside_text_file():
+    scan = jpeg_image("navy", (1300, 1800))
+    content, info = ok(c8_mixed_file([
+        (text_words("正文", 4756, 5000), []),
+        (figure_words(0, 0, (1300, 1800)) + text_words("扫描文字", 900, 900), [(1, scan)]),
+    ]))
+    page = pymupdf.open(stream=content)[1]
+    assert info["pages"] == 2 and page.rect.width == pytest.approx(1300 * 72 / 300)
+    assert "扫描文字" in page.get_text()
+    assert len(page.get_pixmap().color_topusage()) == 2 and page.get_pixmap().color_topusage()[0] > 0.99
+
+
+def test_unknown_position_and_broken_figures_are_reported():
+    text = text_words("正文", 4756, 5000)
+    content, info = ok(c8_mixed_file([(text + figure_words(5000, 5400), [(1, b"broken"), (1, jpeg_image("red"))])]))
+    assert (info["pages"], info["missing"], info["unplaced"]) == (2, 1, 1)
+    assert "正文" in pymupdf.open(stream=content)[0].get_text()
 
 
 @pytest.mark.parametrize("data, fmt, message", [

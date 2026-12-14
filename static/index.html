@@ -141,7 +141,7 @@ async function convert(file, li, format) {
       const err = await res.json().catch(() => ({}));
       throw new Error(typeof err.detail === 'string' ? err.detail : `Lỗi máy chủ (${res.status}). Thử lại sau ít phút.`);
     }
-    const { type, pages, skipped, missing, searchable } = JSON.parse(res.headers.get('X-Caj-Info'));
+    const { type, pages, skipped, missing, unplaced, searchable } = JSON.parse(res.headers.get('X-Caj-Info'));
     const blob = await res.blob();
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -150,7 +150,8 @@ async function convert(file, li, format) {
     li.append(a);
     status.textContent = `Xong: ${pages} trang, ${size(blob.size)}, loại ${type}`
       + (searchable ? '' : '. PDF dạng ảnh, không tìm chữ được')
-      + (missing ? `. Thiếu ${missing} hình trong bài, chỉ lấy được chữ` : '')
+      + (missing ? `. Thiếu ${missing} hình không đọc được` : '')
+      + (unplaced ? `. ${unplaced} hình không rõ vị trí, đặt ở trang riêng ngay sau` : '')
       + (skipped ? `. Thiếu ${skipped} trang không xuất được sang Word, hãy đối chiếu với bản PDF` : '');
   } catch (e) {
     li.classList.add('error');

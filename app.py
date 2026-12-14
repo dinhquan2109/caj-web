@@ -5,11 +5,9 @@ import platform
 import re
 import shlex
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
-import zlib
 from pathlib import Path
 
 from fastapi import FastAPI, Form, HTTPException, UploadFile
@@ -100,14 +98,6 @@ def export(job: Path, pdf: Path, fmt: str) -> tuple[Path, int]:
     return docx, len(skipped)
 
 
-def has_text_pages(source: Path) -> bool:
-    """File HN/C8 có trang lưu dưới dạng chữ, loại caj2pdf bỏ qua."""
-    try:
-        return any(not images for _, images in hn_text.read_pages(source.read_bytes()))
-    except (struct.error, zlib.error):
-        return False
-
-
 def convert(job: Path, source: Path, fmt: str) -> tuple[Path, dict]:
     """Trả về PDF và thông tin để hiện cho người dùng."""
     kind = detect_type(source)
@@ -116,21 +106,20 @@ def convert(job: Path, source: Path, fmt: str) -> tuple[Path, dict]:
     if kind == "TEB":
         raise HTTPException(422, "caj2pdf chưa hỗ trợ định dạng TEB.")
     output = job / "output.pdf"
-    if kind in ("HN", "C8"):
-        if has_text_pages(source):
-            result = run([sys.executable, ROOT / "hn_text.py", source, output], job)
-            if result.returncode == 0 and output.exists():
-                missing = int(re.search(r"^images (\d+)", result.stdout, re.M)[1])
-                return output, {"type": kind, "pages": len(PdfReader(str(output)).pages),
-                                "missing": missing, "searchable": True}
-            print(f"[hn_text] mã thoát {result.returncode}\n{result.stdout}", file=sys.stderr)
-        elif fmt != "pdf":  # trang là ảnh quét
-            raise HTTPException(422, IMAGE_ONLY)
-
     # caj2pdf ghi file tạm tên cố định và nạp ./lib*.so theo thư mục hiện tại,
     # nên mỗi lần chuyển chạy trong một thư mục riêng có link tới thư viện.
     for lib in NATIVE.glob("*.so"):
         (job / lib.name).symlink_to(lib)
+    if kind in ("HN", "C8"):  # trang có chữ, kèm hình hoặc không
+        result = run([sys.executable, ROOT / "hn_text.py", source, output], job)
+        if result.returncode == 0 and output.exists():
+            counts = {name: int(re.search(rf"^{name} (\d+)", result.stdout, re.M)[1]) for name in ("missing", "unplaced")}
+            return output, {"type": kind, "pages": len(PdfReader(str(output)).pages), **counts, "searchable": True}
+        print(f"[hn_text] mã thoát {result.returncode}\n{result.stdout}", file=sys.stderr)
+        output.unlink(missing_ok=True)
+        if result.returncode == hn_text.SCANNED and fmt != "pdf":
+            raise HTTPException(422, IMAGE_ONLY)
+
     mutool = job / "mutool"  # caj2pdf gọi lệnh này để sửa PDF
     mutool.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(ROOT / "mutool_clean.py"))} "$@"\n')
     mutool.chmod(0o755)
