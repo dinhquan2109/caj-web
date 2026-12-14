@@ -227,6 +227,14 @@ def test_scanned_page_inside_text_file():
     assert len(page.get_pixmap().color_topusage()) == 2 and page.get_pixmap().color_topusage()[0] > 0.99
 
 
+def test_wide_figure_beside_short_text():
+    page = (text_words("短", 4756, 5000) + figure_words(4800, 5400, (1500, 600)), [(1, jpeg_image("red", (1500, 600)))])
+    content, info = ok(c8_mixed_file([page]))
+    page = pymupdf.open(stream=content)[0]
+    assert (info["pages"], info["unplaced"]) == (1, 0)
+    assert pymupdf.Rect(page.get_image_info()[0]["bbox"]) in page.rect
+
+
 def test_unknown_position_and_broken_figures_are_reported():
     text = text_words("正文", 4756, 5000)
     content, info = ok(c8_mixed_file([(text + figure_words(5000, 5400), [(1, b"broken"), (1, jpeg_image("red"))])]))

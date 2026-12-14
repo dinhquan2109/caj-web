@@ -258,8 +258,8 @@ def main(source: str, output: str) -> None:
     slack = 72 * UNITS  # hình có thể lấn ra lề
 
     def inside(box) -> bool:
-        x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
-        return left - slack < x < right + slack and top - slack < y < bottom + slack
+        return (box[0] < right + slack and box[2] > left - slack
+                and box[1] < bottom + slack and box[3] > top - slack)
 
     # Ghép từng hình với vị trí của nó. None: không rõ vị trí.
     layout = []
