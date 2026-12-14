@@ -60,30 +60,25 @@
     font-weight: 700; text-decoration: none; }
   li a:hover, li button:hover { background: #ffdd9f; }
   li a:focus-visible, li button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
-  /* Màn hình ngang: ảnh thu nhỏ ở giữa, khung nằm ngay dưới, nền là ảnh làm mờ */
-  .photo { display: none; }
-  @media (min-width: 640px) and (min-aspect-ratio: 11/10) {
+  /* Màn hình ngang: thấy trọn ảnh ở giữa, hai bên là chính ảnh đó làm mờ */
+  @media (min-aspect-ratio: 11/10) {
     body::before { background-position: center; filter: blur(36px) brightness(.65); transform: scale(1.15); }
-    .photo { display: block; border-radius: 28px; background: url(/background.webp) center 68% / cover no-repeat;
-      box-shadow: 0 20px 60px rgb(10 6 3 / .5); }
-    main { justify-content: flex-start; padding-top: clamp(16px, 5vh, 56px); padding-bottom: 32px; }
-    .photo { flex: none; height: clamp(240px, 48vh, 460px); }
-    .panel { margin: -48px 20px 0; }
-    ul { margin: 0 20px; }
+    body::after { content: ""; position: fixed; z-index: -1; top: 0; left: 50%; transform: translateX(-50%);
+      height: 100vh; height: 100lvh; aspect-ratio: 1284 / 1320; background: url(/background.webp) center / cover no-repeat;
+      -webkit-mask-image: linear-gradient(to right, transparent, #000 14%, #000 86%, transparent);
+      mask-image: linear-gradient(to right, transparent, #000 14%, #000 86%, transparent); }
+    main { padding-bottom: max(24px, env(safe-area-inset-bottom)); }
   }
   /* Điện thoại xoay ngang: ảnh bên trái, khung bên phải */
-  @media (min-width: 640px) and (min-aspect-ratio: 11/10) and (max-height: 520px) {
-    main { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: auto 1fr; column-gap: 16px;
-      max-width: 800px; padding-top: 16px; padding-bottom: 16px; }
-    .photo { grid-row: 1 / 3; position: sticky; top: 16px; height: calc(100vh - 32px); height: calc(100dvh - 32px); background-position: 62% center; }
-    .panel, ul { margin: 0; }
+  @media (min-aspect-ratio: 11/10) and (max-height: 520px) {
+    body::after { left: env(safe-area-inset-left); transform: none; }
+    main { justify-content: flex-start; max-width: 480px; margin-left: calc(88vh + env(safe-area-inset-left)); padding: 16px max(16px, env(safe-area-inset-right)) 16px 0; }
   }
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
 </head>
 <body>
 <main>
-  <div class="photo" aria-hidden="true"></div>
   <div class="panel">
   <h1>Chuyển file CAJ</h1>
   <fieldset class="formats">
