@@ -1,0 +1,7 @@
+.venv/
+native/
+__pycache__/
+.pytest_cache/
+.vercel/
+.env*
+.DS_Store
