@@ -8,7 +8,7 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
   :root { color-scheme: dark;
-    --glass: rgb(34 25 19 / .74); --text: #fbf3e7; --muted: #d9c9b4; --line: rgb(251 243 231 / .2);
+    --glass: rgb(34 25 19 / .16); --text: #fbf3e7; --muted: #f0e4d3; --line: rgb(251 243 231 / .28);
     --glow: #ffcf7d; --ink: #2b1c0e; --error: #ffb4a0; }
   * { box-sizing: border-box; }
   html { background: #2a211b; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
@@ -22,17 +22,17 @@
     min-height: 100vh; min-height: 100dvh; margin: 0 auto;
     padding: 16px max(16px, env(safe-area-inset-right)) max(8vh, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
   .panel, li { background: var(--glass); border: 1px solid var(--line);
-    -webkit-backdrop-filter: blur(20px) saturate(1.3); backdrop-filter: blur(20px) saturate(1.3);
-    box-shadow: 0 12px 32px rgb(20 12 6 / .35); }
+    -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px);
+    text-shadow: 0 1px 2px rgb(20 12 6 / .9), 0 0 10px rgb(20 12 6 / .7); }
   .panel { padding: 16px; border-radius: 24px; }
   h1 { margin: 0 0 12px; padding: 0 4px; font-size: 24px; line-height: 1.2; font-weight: 700; }
-  .formats { display: flex; gap: 4px; margin: 0 0 12px; padding: 4px; border: 0; border-radius: 14px; background: rgb(0 0 0 / .28); }
+  .formats { display: flex; gap: 4px; margin: 0 0 12px; padding: 4px; border: 0; border-radius: 14px; background: rgb(20 12 6 / .2); }
   .formats legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .formats label { flex: 1; position: relative; cursor: pointer; }
   .formats input { position: absolute; opacity: 0; }
   .formats span { display: block; padding: 10px 0; line-height: 24px; border-radius: 10px; text-align: center; font-weight: 600; color: var(--muted); }
   .formats label:hover span { color: var(--text); }
-  .formats input:checked + span { background: var(--text); color: var(--ink); }
+  .formats input:checked + span { background: var(--text); color: var(--ink); text-shadow: none; }
   .formats input:focus-visible + span { outline: 2px solid var(--glow); outline-offset: 2px; }
   #drop { display: flex; align-items: center; gap: 16px; padding: 16px 20px; cursor: pointer;
     border: 1.5px dashed rgb(255 207 125 / .55); border-radius: 16px; transition: background .2s, border-color .2s; }
@@ -59,7 +59,7 @@
     border-radius: 50%; background: var(--glow); animation: pulse 1.1s ease-in-out infinite alternate; }
   @keyframes pulse { to { opacity: .25; } }
   li a, li button { flex: none; border: 0; font-size: 16px; cursor: pointer; padding: 10px 16px; line-height: 24px; border-radius: 12px; background: var(--glow); color: var(--ink);
-    font-weight: 700; text-decoration: none; }
+    font-weight: 700; text-decoration: none; text-shadow: none; }
   li a:hover, li button:hover { background: #ffdd9f; }
   li a:focus-visible, li button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
   /* Màn hình ngang: thấy trọn ảnh ở giữa, hai bên là chính ảnh đó làm mờ */
