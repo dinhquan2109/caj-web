@@ -172,3 +172,5 @@ def test_jbig_library_loads(tmp_path):
 def test_pages():
     assert "Chuyển file CAJ" in client.get("/").text
     assert client.get("/background.webp").headers["content-type"] == "image/webp"
+    for icon in ("/favicon.png", "/favicon.ico", "/apple-touch-icon.png"):
+        assert client.get(icon).headers["content-type"] == "image/png"

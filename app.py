@@ -185,6 +185,17 @@ def background():
     return FileResponse(ROOT / "static" / "background.webp", media_type="image/webp")
 
 
+@app.get("/favicon.png")
+@app.get("/favicon.ico")
+def favicon():
+    return FileResponse(ROOT / "static" / "favicon.png", media_type="image/png")
+
+
+@app.get("/apple-touch-icon.png")
+def touch_icon():
+    return FileResponse(ROOT / "static" / "apple-touch-icon.png", media_type="image/png")
+
+
 @app.get("/")
 def index():
     return FileResponse(ROOT / "static" / "index.html")
