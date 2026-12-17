@@ -1,4 +1,5 @@
 """Chuyển thử các file mẫu tự tạo qua API."""
+import base64
 import io
 import json
 import struct
@@ -271,17 +272,19 @@ def test_pages():
         assert client.get(icon).headers["content-type"] == "image/png"
 
 
-FAKE_TOKEN = "vercel_blob_rw_abcStore123_secretpart"
+STORE = "abcStore123"
+OIDC = {"x-vercel-oidc-token": "oidc-abc"}
 UPLOAD = "uploads/0b6f2a0e-5c1d-4e2a-9f3b-1234567890ab.caj"
+PRESIGN = {"type": "blob.generate-presigned-url", "payload": {"pathname": UPLOAD, "multipart": False}}
 
 
 @pytest.fixture
 def fake_blob(monkeypatch):
-    """Kho Blob giả: lưu file trong bộ nhớ, ghi lại file đã xoá."""
+    """Kho Blob giả nối kiểu OIDC: lưu file trong bộ nhớ, ghi lại các lệnh."""
     import urllib.error
     import app as app_module
 
-    store, deleted, requests = {}, [], []
+    store, deleted, signed = {}, [], []
 
     class Response(io.BytesIO):
         def __enter__(self):
@@ -291,74 +294,93 @@ def fake_blob(monkeypatch):
             self.close()
 
     def open_(request, timeout):
-        requests.append(request)
-        assert request.get_header("Authorization") == f"Bearer {FAKE_TOKEN}"
-        if request.data is None:
-            prefix = "https://abcstore123.private.blob.vercel-storage.com/"
-            assert request.full_url.startswith(prefix)
-            pathname = request.full_url[len(prefix):]
-            if pathname not in store:
-                raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, io.BytesIO())
-            return Response(store[pathname])
-        assert request.full_url == "https://vercel.com/api/blob/delete"
-        for pathname in json.loads(request.data)["urls"]:
-            deleted.append(pathname)
-            store.pop(pathname, None)
-        return Response(b"")
+        assert request.get_header("Authorization") == "Bearer oidc-abc"
+        assert request.get_header("X-vercel-blob-store-id") == STORE
+        url = request.full_url
+        if url == "https://vercel.com/api/blob/signed-token":
+            body = json.loads(request.data)
+            signed.append(body)
+            return Response(json.dumps({"clientSigningToken": "secret", "delegationToken": "payload.sig"}).encode())
+        if url == "https://vercel.com/api/blob/delete":
+            for pathname in json.loads(request.data)["urls"]:
+                deleted.append(pathname)
+                store.pop(pathname, None)
+            return Response(b"{}")
+        prefix = f"https://{STORE.lower()}.private.blob.vercel-storage.com/"
+        assert url.startswith(prefix) and request.data is None
+        if url[len(prefix):] not in store:
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO())
+        return Response(store[url[len(prefix):]])
 
-    monkeypatch.setenv("BLOB_READ_WRITE_TOKEN", FAKE_TOKEN)
+    monkeypatch.delenv("BLOB_READ_WRITE_TOKEN", raising=False)
+    monkeypatch.setenv("BLOB_STORE_ID", "store_" + STORE)
     monkeypatch.setattr(app_module._blob_http, "open", open_)
-    return store, deleted
+    return store, deleted, signed
 
 
-def test_client_token_matches_vercel_format(fake_blob):
-    import base64
+def test_presigned_upload_url(fake_blob):
     import hashlib
     import hmac
     import time
-    response = client.post("/api/blob-upload", json={"type": "blob.generate-client-token", "payload": {"pathname": UPLOAD, "multipart": True}})
-    token = response.json()["clientToken"]
-    prefix = "vercel_blob_client_abcStore123_"
-    assert token.startswith(prefix)
-    signature, payload = base64.b64decode(token[len(prefix):]).decode().split(".", 1)
-    assert signature == hmac.new(FAKE_TOKEN.encode(), payload.encode(), hashlib.sha256).hexdigest()
-    fields = json.loads(base64.b64decode(payload))
-    assert fields["pathname"] == UPLOAD and fields["maximumSizeInBytes"] == 60_000_000 and fields["ttlDays"] == 1
-    assert time.time() * 1000 < fields["validUntil"] < (time.time() + 3600) * 1000
+    _, _, signed = fake_blob
+    response = client.post("/api/blob-upload", json=PRESIGN, headers=OIDC)
+    assert response.status_code == 200, response.text
+    payload = response.json()["presignedUrlPayload"]
+    assert signed[0]["pathname"] == UPLOAD and signed[0]["operations"] == ["put"]
+    assert signed[0]["maximumSizeInBytes"] == 60_000_000 and time.time() * 1000 < signed[0]["validUntil"]
+    assert payload["delegationToken"] == "payload.sig" and payload["params"]["vercel-blob-ttl-days"] == "1"
+    canonical = "\n".join(sorted(["operation=put", f"pathname={UPLOAD}", "vercel-blob-add-random-suffix=false",
+                                   "vercel-blob-allow-overwrite=false", "vercel-blob-ttl-days=1"]))
+    expected = base64.urlsafe_b64encode(hmac.new(b"secret", canonical.encode(), hashlib.sha256).digest()).decode().rstrip("=")
+    assert payload["signature"] == expected
 
 
 @pytest.mark.parametrize("body", [
-    {"type": "blob.generate-client-token", "payload": {"pathname": "uploads/../secret.caj"}},
-    {"type": "blob.generate-client-token", "payload": {"pathname": "other/" + UPLOAD[8:]}},
-    {"type": "blob.upload-completed", "payload": {"pathname": UPLOAD}},
+    {"type": "blob.generate-presigned-url", "payload": {"pathname": "uploads/../secret.caj"}},
+    {"type": "blob.generate-presigned-url", "payload": {"pathname": "other/" + UPLOAD[8:]}},
+    {"type": "blob.generate-client-token", "payload": {"pathname": UPLOAD}},
 ])
-def test_client_token_rejects_other_paths(fake_blob, body):
-    assert client.post("/api/blob-upload", json=body).status_code == 400
+def test_presign_rejects_other_requests(fake_blob, body):
+    assert client.post("/api/blob-upload", json=body, headers=OIDC).status_code == 400
+    assert not fake_blob[2]
 
 
-def test_blob_disabled_without_token(monkeypatch):
-    monkeypatch.delenv("BLOB_READ_WRITE_TOKEN", raising=False)
-    response = client.post("/api/blob-upload", json={"type": "blob.generate-client-token", "payload": {"pathname": UPLOAD}})
+@pytest.mark.parametrize("env, headers", [({}, OIDC), ({"BLOB_STORE_ID": "store_x"}, {})])
+def test_blob_disabled_without_credentials(monkeypatch, env, headers):
+    for name in ("BLOB_READ_WRITE_TOKEN", "BLOB_STORE_ID", "VERCEL_OIDC_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    response = client.post("/api/blob-upload", json=PRESIGN, headers=headers)
     assert response.status_code == 503 and "Vercel Blob" in response.json()["detail"]
 
 
+def test_read_write_token_is_used_when_present(monkeypatch):
+    import app as app_module
+    from starlette.requests import Request
+    monkeypatch.setenv("BLOB_READ_WRITE_TOKEN", "vercel_blob_rw_rwStore9_secret")
+    store, headers = app_module.blob_auth(Request({"type": "http", "headers": []}))
+    assert store == "rwStore9" and headers["authorization"] == "Bearer vercel_blob_rw_rwStore9_secret"
+    assert "x-vercel-blob-store-id" not in headers
+
+
 def test_convert_from_blob_deletes_upload(fake_blob):
-    store, deleted = fake_blob
+    store, deleted, _ = fake_blob
     store[UPLOAD] = c8_text_file()
-    response = client.post("/api/convert-blob", data={"pathname": UPLOAD, "format": "pdf"})
+    response = client.post("/api/convert-blob", data={"pathname": UPLOAD, "format": "pdf"}, headers=OIDC)
     assert response.status_code == 200, response.text
     assert "教育学中国化" in pymupdf.open(stream=response.content)[0].get_text()
     assert deleted == [UPLOAD] and not store
 
 
 def test_convert_from_blob_errors(fake_blob, monkeypatch):
-    store, deleted = fake_blob
-    assert client.post("/api/convert-blob", data={"pathname": UPLOAD}).status_code == 404
-    assert client.post("/api/convert-blob", data={"pathname": "uploads/x.caj"}).status_code == 400
+    store, deleted, _ = fake_blob
+    assert client.post("/api/convert-blob", data={"pathname": UPLOAD}, headers=OIDC).status_code == 404
+    assert client.post("/api/convert-blob", data={"pathname": "uploads/x.caj"}, headers=OIDC).status_code == 400
     import app as app_module
     monkeypatch.setattr(app_module, "MAX_BLOB", 100)
     store[UPLOAD] = c8_text_file()
-    assert client.post("/api/convert-blob", data={"pathname": UPLOAD}).status_code == 413
+    assert client.post("/api/convert-blob", data={"pathname": UPLOAD}, headers=OIDC).status_code == 413
     assert deleted[-1] == UPLOAD and not store  # file quá lớn vẫn bị xoá khỏi kho
 
 
@@ -371,4 +393,4 @@ def test_overall_time_limit(monkeypatch):
 
 def test_blob_client_script():
     response = client.get("/blob-client.js")
-    assert response.headers["content-type"].startswith("text/javascript") and "export{" in response.text
+    assert response.headers["content-type"].startswith("text/javascript") and "as uploadPresigned}" in response.text

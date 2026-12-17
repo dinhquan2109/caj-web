@@ -156,12 +156,12 @@ async function convert(file, li, format) {
     if (REMOTE && file.size > DIRECT) {
       if (file.size > MAX_REMOTE) throw new Error(`File nặng ${size(file.size)}, bản online chỉ nhận tới 60 MB. Hãy dùng bản chạy trên Mac.`);
       sent = 0;
-      const { upload } = await import('/blob-client.js');
+      const { uploadPresigned } = await import('/blob-client.js');
       const pathname = `uploads/${crypto.randomUUID()}.caj`;
       try {
-        await upload(pathname, file, {
+        await uploadPresigned(pathname, file, {
           access: 'private', handleUploadUrl: '/api/blob-upload', contentType: 'application/octet-stream',
-          multipart: file.size > 20e6, onUploadProgress: p => { sent = Math.floor(p.percentage); tick(); },
+          onUploadProgress: p => { sent = Math.floor(p.percentage); tick(); },
         });
       } catch (e) {
         console.error(e);

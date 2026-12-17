@@ -18,7 +18,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from fastapi import Body, FastAPI, Form, HTTPException, UploadFile
+from fastapi import Body, FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from PyPDF2 import PdfReader
 from starlette.background import BackgroundTask
@@ -169,30 +169,34 @@ def api_convert(file: UploadFile, format: str = Form("pdf")):
 
 
 @app.post("/api/blob-upload")
-def blob_upload(body: dict = Body(...)):
-    """Cấp vé tải lên ngắn hạn cho @vercel/blob/client (thay cho handleUpload của bản JS)."""
-    token = blob_token()
+def blob_upload(request: Request, body: dict = Body(...)):
+    """Ký đường dẫn tải lên cho uploadPresigned của @vercel/blob/client 2.9."""
+    auth = blob_auth(request)
     payload = body.get("payload") or {}
     pathname = payload.get("pathname")
-    if body.get("type") != "blob.generate-client-token" or not isinstance(pathname, str) or not BLOB_PATH.fullmatch(pathname):
+    if body.get("type") != "blob.generate-presigned-url" or not isinstance(pathname, str) or not BLOB_PATH.fullmatch(pathname):
         raise HTTPException(400, "Yêu cầu tải lên không hợp lệ.")
-    return {"type": body["type"], "clientToken": client_token(token, pathname)}
+    token = blob_api("/signed-token", auth, {
+        "pathname": pathname, "operations": ["put"], "maximumSizeInBytes": MAX_BLOB,
+        "validUntil": int(time.time() * 1000) + 10 * 60 * 1000,
+    })
+    return {"type": body["type"], "presignedUrlPayload": presign_put(token, pathname)}
 
 
 @app.post("/api/convert-blob")
-def api_convert_blob(pathname: str = Form(...), format: str = Form("pdf")):
+def api_convert_blob(request: Request, pathname: str = Form(...), format: str = Form("pdf")):
     check_format(format)
-    blob_token()
+    auth = blob_auth(request)
     if not BLOB_PATH.fullmatch(pathname):
         raise HTTPException(400, "Đường dẫn file không hợp lệ.")
     job = Path(tempfile.mkdtemp(prefix="cajweb-"))
     source = job / "input.caj"
     try:
         try:
-            blob_download(pathname, source)
+            blob_download(pathname, source, auth)
         finally:
             try:
-                blob_delete(pathname)
+                blob_delete(pathname, auth)
             except OSError as error:  # vẫn tự xoá sau 1 ngày
                 print(f"[blob] không xoá được {pathname}: {error!r}", file=sys.stderr)
     except BaseException:
@@ -206,11 +210,24 @@ def check_format(format: str) -> None:
         raise HTTPException(400, "Định dạng xuất không hợp lệ.")
 
 
-def blob_token() -> str:
+def blob_auth(request: Request) -> tuple[str, dict]:
+    """Mã kho và header để gọi API Vercel Blob.
+
+    Dùng khoá ghi BLOB_READ_WRITE_TOKEN nếu có. Không thì dùng OIDC: khi kho nối
+    với dự án, Vercel đặt BLOB_STORE_ID và gửi token OIDC kèm mỗi yêu cầu.
+    """
+    headers = {"x-api-version": "12"}
     token = os.environ.get("BLOB_READ_WRITE_TOKEN", "").strip()
-    if not token.startswith("vercel_blob_rw_"):
-        raise HTTPException(503, "Bản online chưa bật kho lưu file lớn (Vercel Blob).")
-    return token
+    if token.startswith("vercel_blob_rw_"):
+        store = token.split("_")[3]
+    else:
+        token = request.headers.get("x-vercel-oidc-token") or os.environ.get("VERCEL_OIDC_TOKEN", "")
+        store = os.environ.get("BLOB_STORE_ID", "").strip().removeprefix("store_")
+        if not token or not store:
+            raise HTTPException(503, "Bản online chưa bật kho lưu file lớn (Vercel Blob).")
+        headers["x-vercel-blob-store-id"] = store  # token OIDC không chứa mã kho
+    headers["authorization"] = f"Bearer {token}"
+    return store, headers
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -220,21 +237,45 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 _blob_http = urllib.request.build_opener(_NoRedirect)
 BLOB_API = "https://vercel.com/api/blob"
+BLOB_ERROR = "Kho lưu tạm đang lỗi, hãy thử lại sau ít phút."
 
 
-def blob_request(url: str, data: bytes | None = None) -> urllib.request.Request:
-    """Cùng cách gọi như thư viện vercel-blob 0.6.5, nhưng không cần cài thêm gói."""
-    headers = {"authorization": f"Bearer {blob_token()}", "x-api-version": "12"}
-    if data is not None:
-        headers["content-type"] = "application/json"
-    return urllib.request.Request(url, data=data, headers=headers)
-
-
-def blob_download(pathname: str, target: Path) -> None:
-    store = blob_token().split("_")[3].lower()
-    url = f"https://{store}.private.blob.vercel-storage.com/{urllib.parse.quote(pathname)}"
+def blob_api(path: str, auth: tuple[str, dict], body: dict) -> dict:
+    request = urllib.request.Request(f"{BLOB_API}{path}", data=json.dumps(body).encode(),
+                                     headers={**auth[1], "content-type": "application/json"})
     try:
-        with _blob_http.open(blob_request(url), timeout=60) as response, open(target, "wb") as f:
+        with _blob_http.open(request, timeout=30) as response:
+            return json.loads(response.read() or b"{}")
+    except urllib.error.HTTPError as error:
+        print(f"[blob] {path} lỗi {error.code}: {error.read()[:300]!r}", file=sys.stderr)
+        raise HTTPException(502, BLOB_ERROR)
+    except (urllib.error.URLError, TimeoutError, ValueError) as error:
+        print(f"[blob] {path} lỗi: {error!r}", file=sys.stderr)
+        raise HTTPException(502, BLOB_ERROR)
+
+
+def presign_put(token: dict, pathname: str) -> dict:
+    """Giống presign(token, {operation: "put", ...}) trong @vercel/blob 2.9."""
+    signing, delegation = token.get("clientSigningToken"), token.get("delegationToken")
+    if not isinstance(signing, str) or not isinstance(delegation, str):
+        print(f"[blob] signed-token thiếu trường, có: {sorted(token)}", file=sys.stderr)
+        raise HTTPException(502, BLOB_ERROR)
+    params = {
+        "vercel-blob-add-random-suffix": "false",
+        "vercel-blob-allow-overwrite": "false",
+        "vercel-blob-ttl-days": "1",  # phòng khi tải lên xong mà không gọi chuyển
+    }
+    lines = ["operation=put", f"pathname={pathname}", *(f"{k}={v}" for k, v in params.items())]
+    canonical = "\n".join(sorted(lines, key=str.encode))
+    digest = hmac.new(signing.encode(), canonical.encode(), hashlib.sha256).digest()
+    signature = base64.urlsafe_b64encode(digest).decode().rstrip("=")
+    return {"delegationToken": delegation, "signature": signature, "params": params}
+
+
+def blob_download(pathname: str, target: Path, auth: tuple[str, dict]) -> None:
+    url = f"https://{auth[0].lower()}.private.blob.vercel-storage.com/{urllib.parse.quote(pathname)}"
+    try:
+        with _blob_http.open(urllib.request.Request(url, headers=auth[1]), timeout=60) as response, open(target, "wb") as f:
             while chunk := response.read(1 << 20):
                 f.write(chunk)
                 if f.tell() > MAX_BLOB:
@@ -249,25 +290,11 @@ def blob_download(pathname: str, target: Path) -> None:
         raise HTTPException(502, "Không lấy được file từ kho lưu tạm, hãy thử lại.")
 
 
-def blob_delete(pathname: str) -> None:
-    body = json.dumps({"urls": [pathname]}).encode()
-    with _blob_http.open(blob_request(f"{BLOB_API}/delete", body), timeout=30):
+def blob_delete(pathname: str, auth: tuple[str, dict]) -> None:
+    request = urllib.request.Request(f"{BLOB_API}/delete", data=json.dumps({"urls": [pathname]}).encode(),
+                                     headers={**auth[1], "content-type": "application/json"})
+    with _blob_http.open(request, timeout=30):
         pass
-
-
-def client_token(token: str, pathname: str) -> str:
-    """Giống generateClientTokenFromReadWriteToken trong @vercel/blob 2.9."""
-    store = token.split("_")[3]
-    payload = base64.b64encode(json.dumps({
-        "pathname": pathname,
-        "maximumSizeInBytes": MAX_BLOB,
-        "addRandomSuffix": False,
-        "allowOverwrite": False,
-        "ttlDays": 1,  # phòng khi trình duyệt tải lên xong mà không gọi chuyển
-        "validUntil": int(time.time() * 1000) + 10 * 60 * 1000,
-    }).encode()).decode()
-    signature = hmac.new(token.encode(), payload.encode(), hashlib.sha256).hexdigest()
-    return f"vercel_blob_client_{store}_" + base64.b64encode(f"{signature}.{payload}".encode()).decode()
 
 
 def respond(job: Path, source: Path, format: str) -> StreamingResponse:
