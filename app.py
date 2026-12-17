@@ -1,4 +1,8 @@
 """Web chuyển CAJ sang PDF, Word hoặc Text, bọc quanh vendor/caj2pdf."""
+import base64
+import contextvars
+import hashlib
+import hmac
 import json
 import os
 import platform
@@ -8,9 +12,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
-from fastapi import FastAPI, Form, HTTPException, UploadFile
+from fastapi import Body, FastAPI, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from PyPDF2 import PdfReader
 from starlette.background import BackgroundTask
@@ -23,7 +28,13 @@ CAJ2PDF = ROOT / "vendor" / "caj2pdf" / "caj2pdf"
 ON_VERCEL = "VERCEL" in os.environ
 # Thư viện giải mã ảnh: Linux dùng bản biên dịch sẵn, macOS do start.command tạo.
 NATIVE = ROOT / "prebuilt" / f"linux-{platform.machine()}" if sys.platform == "linux" else ROOT / "native"
-TIMEOUT = 130 if ON_VERCEL else 600  # giây, cho mỗi bước; Vercel giới hạn tổng 300
+# Vercel dừng hàm sau 300 giây, kể cả lúc gửi kết quả, nên chừa lại 30 giây.
+TIME_LIMIT = 270 if ON_VERCEL else 1800  # giây cho cả lần chuyển
+DEADLINE = contextvars.ContextVar("deadline", default=float("inf"))
+# File lớn hơn 4,5 MB không gửi thẳng lên Vercel được, nên trình duyệt tải vào
+# kho Vercel Blob (chế độ riêng tư), máy chủ lấy về chuyển rồi xoá ngay.
+MAX_BLOB = 60_000_000
+BLOB_PATH = re.compile(r"uploads/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.caj")
 MEDIA_TYPES = {
     "pdf": "application/pdf",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -59,11 +70,14 @@ def explain(log: str) -> str:
 
 
 def run(args: list, cwd: Path) -> subprocess.CompletedProcess:
+    left = DEADLINE.get() - time.monotonic()
+    if left < 5:
+        raise HTTPException(504, "File quá nặng, chuyển mãi chưa xong nên đã dừng. Hãy thử PDF, hoặc dùng bản chạy trên Mac.")
     try:
         return subprocess.run(
             [str(a) for a in args],
             cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, errors="replace", timeout=TIMEOUT,
+            text=True, errors="replace", timeout=min(left, TIME_LIMIT),
             # Chỉ truyền biến cần thiết, không lộ khóa cấu hình cho phần đọc file lạ.
             env={
                 **{k: os.environ[k] for k in ("HOME", "LANG", "TMPDIR", "LD_LIBRARY_PATH") if k in os.environ},
@@ -73,7 +87,7 @@ def run(args: list, cwd: Path) -> subprocess.CompletedProcess:
             },
         )
     except subprocess.TimeoutExpired:
-        raise HTTPException(504, f"File quá nặng, chuyển {TIMEOUT} giây chưa xong nên đã dừng.")
+        raise HTTPException(504, "File quá nặng, chuyển mãi chưa xong nên đã dừng. Hãy thử PDF, hoặc dùng bản chạy trên Mac.")
 
 
 def export(job: Path, pdf: Path, fmt: str) -> tuple[Path, int]:
@@ -139,13 +153,91 @@ def convert(job: Path, source: Path, fmt: str) -> tuple[Path, dict]:
 
 @app.post("/api/convert")
 def api_convert(file: UploadFile, format: str = Form("pdf")):
-    if format not in MEDIA_TYPES:
-        raise HTTPException(400, "Định dạng xuất không hợp lệ.")
+    check_format(format)
     job = Path(tempfile.mkdtemp(prefix="cajweb-"))
     try:
         source = job / "input.caj"
         with open(source, "wb") as f:
             shutil.copyfileobj(file.file, f)
+    except BaseException:
+        shutil.rmtree(job, ignore_errors=True)
+        raise
+    return respond(job, source, format)
+
+
+@app.post("/api/blob-upload")
+def blob_upload(body: dict = Body(...)):
+    """Cấp vé tải lên ngắn hạn cho @vercel/blob/client (thay cho handleUpload của bản JS)."""
+    token = blob_token()
+    payload = body.get("payload") or {}
+    pathname = payload.get("pathname")
+    if body.get("type") != "blob.generate-client-token" or not isinstance(pathname, str) or not BLOB_PATH.fullmatch(pathname):
+        raise HTTPException(400, "Yêu cầu tải lên không hợp lệ.")
+    return {"type": body["type"], "clientToken": client_token(token, pathname)}
+
+
+@app.post("/api/convert-blob")
+def api_convert_blob(pathname: str = Form(...), format: str = Form("pdf")):
+    check_format(format)
+    blob_token()
+    if not BLOB_PATH.fullmatch(pathname):
+        raise HTTPException(400, "Đường dẫn file không hợp lệ.")
+    from vercel.blob import errors as blob_errors
+    from vercel.blob.sync import delete_blob, stream_blob
+
+    job = Path(tempfile.mkdtemp(prefix="cajweb-"))
+    source = job / "input.caj"
+    try:
+        try:
+            with stream_blob(pathname, access="private") as download, open(source, "wb") as f:
+                for chunk in download:
+                    f.write(chunk)
+                    if f.tell() > MAX_BLOB:
+                        raise HTTPException(413, "File quá lớn.")
+        finally:
+            try:
+                delete_blob(pathname)
+            except blob_errors.BlobError as error:  # vẫn tự xoá sau 1 ngày
+                print(f"[blob] không xoá được {pathname}: {error!r}", file=sys.stderr)
+    except blob_errors.BlobNotFoundError:
+        shutil.rmtree(job, ignore_errors=True)
+        raise HTTPException(404, "File tải lên đã hết hạn, hãy chọn lại file.")
+    except BaseException:
+        shutil.rmtree(job, ignore_errors=True)
+        raise
+    return respond(job, source, format)
+
+
+def check_format(format: str) -> None:
+    if format not in MEDIA_TYPES:
+        raise HTTPException(400, "Định dạng xuất không hợp lệ.")
+
+
+def blob_token() -> str:
+    token = os.environ.get("BLOB_READ_WRITE_TOKEN", "").strip()
+    if not token.startswith("vercel_blob_rw_"):
+        raise HTTPException(503, "Bản online chưa bật kho lưu file lớn (Vercel Blob).")
+    return token
+
+
+def client_token(token: str, pathname: str) -> str:
+    """Giống generateClientTokenFromReadWriteToken trong @vercel/blob 2.9."""
+    store = token.split("_")[3]
+    payload = base64.b64encode(json.dumps({
+        "pathname": pathname,
+        "maximumSizeInBytes": MAX_BLOB,
+        "addRandomSuffix": False,
+        "allowOverwrite": False,
+        "ttlDays": 1,  # phòng khi trình duyệt tải lên xong mà không gọi chuyển
+        "validUntil": int(time.time() * 1000) + 10 * 60 * 1000,
+    }).encode()).decode()
+    signature = hmac.new(token.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    return f"vercel_blob_client_{store}_" + base64.b64encode(f"{signature}.{payload}".encode()).decode()
+
+
+def respond(job: Path, source: Path, format: str) -> StreamingResponse:
+    DEADLINE.set(time.monotonic() + TIME_LIMIT)
+    try:
         if source.stat().st_size == 0:
             raise HTTPException(422, "File rỗng.")
         output, info = convert(job, source, format)
@@ -172,6 +264,11 @@ def stream(path: Path):
 @app.get("/background.webp")
 def background():
     return FileResponse(ROOT / "static" / "background.webp", media_type="image/webp")
+
+
+@app.get("/blob-client.js")
+def blob_client():
+    return FileResponse(ROOT / "static" / "blob-client.js", media_type="text/javascript")
 
 
 @app.get("/favicon.png")

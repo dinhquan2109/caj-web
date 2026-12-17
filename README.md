@@ -13,7 +13,15 @@ Nhấp đúp `start.command`, web mở tại http://localhost:8765. Cần Homebr
 
 ## Deploy lên Vercel
 
-Import repo này vào Vercel, không cần cấu hình thêm. Bản online chỉ nhận file tới 4 MB.
+Import repo này vào Vercel. File tới 4 MB gửi thẳng lên máy chủ.
+
+File từ 4 đến 60 MB đi qua Vercel Blob: tạo một kho Blob chế độ Private trong tab Storage và kết nối với dự án, để có biến môi trường `BLOB_READ_WRITE_TOKEN`. Trình duyệt tải file vào kho bằng vé ngắn hạn do `/api/blob-upload` cấp. `/api/convert-blob` lấy file về, xoá khỏi kho ngay rồi mới chuyển; file nào sót lại tự xoá sau 1 ngày. Mỗi lần chuyển trên Vercel có tối đa khoảng 4,5 phút.
+
+`static/blob-client.js` là bản đóng gói của `@vercel/blob/client` 2.9.0 (Apache-2.0), tạo bằng esbuild:
+
+    npx esbuild entry.js --bundle --format=esm --platform=browser --minify --legal-comments=eof --target=es2020 --outfile=static/blob-client.js
+
+với `entry.js` chứa `export { upload } from '@vercel/blob/client';`.
 
 ## Kiểm thử
 

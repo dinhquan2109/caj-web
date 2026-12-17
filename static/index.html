@@ -121,7 +121,8 @@
 const drop = document.getElementById('drop'), input = document.getElementById('file'), list = document.getElementById('list');
 const LABEL = { pdf: 'PDF', docx: 'Word', txt: 'Text' };
 const REMOTE = !['localhost', '127.0.0.1'].includes(location.hostname);
-const MAX_REMOTE = 4.4e6; // Vercel không nhận file lớn hơn 4,5 MB
+const DIRECT = 4.4e6; // Vercel không nhận thẳng file lớn hơn 4,5 MB, file lớn hơn đi qua Vercel Blob
+const MAX_REMOTE = 60e6;
 // iOS làm mờ file có đuôi lạ khi ô chọn file có accept.
 if (matchMedia('(pointer: coarse)').matches) input.removeAttribute('accept');
 let queue = Promise.resolve();
@@ -141,16 +142,39 @@ const size = n => n < 1048576 ? Math.ceil(n / 1024) + ' KB' : (n / 1048576).toFi
 async function convert(file, li, format) {
   const status = li.querySelector('.status');
   const start = Date.now();
-  const tick = () => status.textContent = `Đang chuyển sang ${LABEL[format]}… ${Math.round((Date.now() - start) / 1000)} giây`;
+  let sent = null; // phần trăm đã tải lên kho, null khi không qua kho
+  const tick = () => status.textContent = sent !== null && sent < 100
+    ? `Đang tải lên… ${sent}%`
+    : `Đang chuyển sang ${LABEL[format]}… ${Math.round((Date.now() - start) / 1000)} giây`;
   li.classList.add('busy');
   tick();
   const timer = setInterval(tick, 1000);
   try {
     const body = new FormData();
-    body.append('file', file);
     body.append('format', format);
-    if (REMOTE && file.size > MAX_REMOTE) throw new Error(`File nặng ${size(file.size)}, bản online chỉ nhận tới 4 MB.`);
-    const res = await fetch('/api/convert', { method: 'POST', body });
+    let res;
+    if (REMOTE && file.size > DIRECT) {
+      if (file.size > MAX_REMOTE) throw new Error(`File nặng ${size(file.size)}, bản online chỉ nhận tới 60 MB. Hãy dùng bản chạy trên Mac.`);
+      sent = 0;
+      const { upload } = await import('/blob-client.js');
+      const pathname = `uploads/${crypto.randomUUID()}.caj`;
+      try {
+        await upload(pathname, file, {
+          access: 'private', handleUploadUrl: '/api/blob-upload', contentType: 'application/octet-stream',
+          multipart: file.size > 20e6, onUploadProgress: p => { sent = Math.floor(p.percentage); tick(); },
+        });
+      } catch (e) {
+        console.error(e);
+        throw new Error('Không tải được file lên, hãy thử lại.');
+      }
+      sent = 100;
+      tick();
+      body.append('pathname', pathname);
+      res = await fetch('/api/convert-blob', { method: 'POST', body });
+    } else {
+      body.append('file', file);
+      res = await fetch('/api/convert', { method: 'POST', body });
+    }
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(typeof err.detail === 'string' ? err.detail : `Lỗi máy chủ (${res.status}). Thử lại sau ít phút.`);

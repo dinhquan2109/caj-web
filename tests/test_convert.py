@@ -269,3 +269,93 @@ def test_pages():
     assert client.get("/background.webp").headers["content-type"] == "image/webp"
     for icon in ("/favicon.png", "/favicon.ico", "/apple-touch-icon.png"):
         assert client.get(icon).headers["content-type"] == "image/png"
+
+
+FAKE_TOKEN = "vercel_blob_rw_abcStore123_secretpart"
+UPLOAD = "uploads/0b6f2a0e-5c1d-4e2a-9f3b-1234567890ab.caj"
+
+
+@pytest.fixture
+def fake_blob(monkeypatch):
+    """Kho Blob giả: lưu file trong bộ nhớ, ghi lại file đã xoá."""
+    import contextlib
+    import vercel.blob.sync as sync
+    from vercel.blob import errors
+
+    store, deleted = {}, []
+
+    @contextlib.contextmanager
+    def stream_blob(pathname, *, access):
+        assert access == "private"
+        if pathname not in store:
+            raise errors.BlobNotFoundError()
+        data = store[pathname]
+        yield (data[i:i + 1000] for i in range(0, len(data), 1000))
+
+    monkeypatch.setenv("BLOB_READ_WRITE_TOKEN", FAKE_TOKEN)
+    monkeypatch.setattr(sync, "stream_blob", stream_blob)
+    monkeypatch.setattr(sync, "delete_blob", lambda pathname: (deleted.append(pathname), store.pop(pathname, None)))
+    return store, deleted
+
+
+def test_client_token_matches_vercel_format(fake_blob):
+    import base64
+    import hashlib
+    import hmac
+    import time
+    response = client.post("/api/blob-upload", json={"type": "blob.generate-client-token", "payload": {"pathname": UPLOAD, "multipart": True}})
+    token = response.json()["clientToken"]
+    prefix = "vercel_blob_client_abcStore123_"
+    assert token.startswith(prefix)
+    signature, payload = base64.b64decode(token[len(prefix):]).decode().split(".", 1)
+    assert signature == hmac.new(FAKE_TOKEN.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    fields = json.loads(base64.b64decode(payload))
+    assert fields["pathname"] == UPLOAD and fields["maximumSizeInBytes"] == 60_000_000 and fields["ttlDays"] == 1
+    assert time.time() * 1000 < fields["validUntil"] < (time.time() + 3600) * 1000
+
+
+@pytest.mark.parametrize("body", [
+    {"type": "blob.generate-client-token", "payload": {"pathname": "uploads/../secret.caj"}},
+    {"type": "blob.generate-client-token", "payload": {"pathname": "other/" + UPLOAD[8:]}},
+    {"type": "blob.upload-completed", "payload": {"pathname": UPLOAD}},
+])
+def test_client_token_rejects_other_paths(fake_blob, body):
+    assert client.post("/api/blob-upload", json=body).status_code == 400
+
+
+def test_blob_disabled_without_token(monkeypatch):
+    monkeypatch.delenv("BLOB_READ_WRITE_TOKEN", raising=False)
+    response = client.post("/api/blob-upload", json={"type": "blob.generate-client-token", "payload": {"pathname": UPLOAD}})
+    assert response.status_code == 503 and "Vercel Blob" in response.json()["detail"]
+
+
+def test_convert_from_blob_deletes_upload(fake_blob):
+    store, deleted = fake_blob
+    store[UPLOAD] = c8_text_file()
+    response = client.post("/api/convert-blob", data={"pathname": UPLOAD, "format": "pdf"})
+    assert response.status_code == 200, response.text
+    assert "教育学中国化" in pymupdf.open(stream=response.content)[0].get_text()
+    assert deleted == [UPLOAD] and not store
+
+
+def test_convert_from_blob_errors(fake_blob, monkeypatch):
+    store, deleted = fake_blob
+    assert client.post("/api/convert-blob", data={"pathname": UPLOAD}).status_code == 404
+    assert client.post("/api/convert-blob", data={"pathname": "uploads/x.caj"}).status_code == 400
+    import app as app_module
+    monkeypatch.setattr(app_module, "MAX_BLOB", 100)
+    store[UPLOAD] = c8_text_file()
+    assert client.post("/api/convert-blob", data={"pathname": UPLOAD}).status_code == 413
+    assert deleted[-1] == UPLOAD and not store  # file quá lớn vẫn bị xoá khỏi kho
+
+
+def test_overall_time_limit(monkeypatch):
+    import app as app_module
+    monkeypatch.setattr(app_module, "TIME_LIMIT", 3)
+    response = convert(c8_text_file())
+    assert response.status_code == 504 and "Mac" in response.json()["detail"]
+
+
+def test_blob_client_script():
+    response = client.get("/blob-client.js")
+    assert response.headers["content-type"].startswith("text/javascript") and "export{" in response.text
