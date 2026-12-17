@@ -13,6 +13,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 from fastapi import Body, FastAPI, Form, HTTPException, UploadFile
@@ -182,26 +185,16 @@ def api_convert_blob(pathname: str = Form(...), format: str = Form("pdf")):
     blob_token()
     if not BLOB_PATH.fullmatch(pathname):
         raise HTTPException(400, "Đường dẫn file không hợp lệ.")
-    from vercel.blob import errors as blob_errors
-    from vercel.blob.sync import delete_blob, stream_blob
-
     job = Path(tempfile.mkdtemp(prefix="cajweb-"))
     source = job / "input.caj"
     try:
         try:
-            with stream_blob(pathname, access="private") as download, open(source, "wb") as f:
-                for chunk in download:
-                    f.write(chunk)
-                    if f.tell() > MAX_BLOB:
-                        raise HTTPException(413, "File quá lớn.")
+            blob_download(pathname, source)
         finally:
             try:
-                delete_blob(pathname)
-            except blob_errors.BlobError as error:  # vẫn tự xoá sau 1 ngày
+                blob_delete(pathname)
+            except OSError as error:  # vẫn tự xoá sau 1 ngày
                 print(f"[blob] không xoá được {pathname}: {error!r}", file=sys.stderr)
-    except blob_errors.BlobNotFoundError:
-        shutil.rmtree(job, ignore_errors=True)
-        raise HTTPException(404, "File tải lên đã hết hạn, hãy chọn lại file.")
     except BaseException:
         shutil.rmtree(job, ignore_errors=True)
         raise
@@ -218,6 +211,48 @@ def blob_token() -> str:
     if not token.startswith("vercel_blob_rw_"):
         raise HTTPException(503, "Bản online chưa bật kho lưu file lớn (Vercel Blob).")
     return token
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # không gửi khoá sang địa chỉ khác
+
+
+_blob_http = urllib.request.build_opener(_NoRedirect)
+BLOB_API = "https://vercel.com/api/blob"
+
+
+def blob_request(url: str, data: bytes | None = None) -> urllib.request.Request:
+    """Cùng cách gọi như thư viện vercel-blob 0.6.5, nhưng không cần cài thêm gói."""
+    headers = {"authorization": f"Bearer {blob_token()}", "x-api-version": "12"}
+    if data is not None:
+        headers["content-type"] = "application/json"
+    return urllib.request.Request(url, data=data, headers=headers)
+
+
+def blob_download(pathname: str, target: Path) -> None:
+    store = blob_token().split("_")[3].lower()
+    url = f"https://{store}.private.blob.vercel-storage.com/{urllib.parse.quote(pathname)}"
+    try:
+        with _blob_http.open(blob_request(url), timeout=60) as response, open(target, "wb") as f:
+            while chunk := response.read(1 << 20):
+                f.write(chunk)
+                if f.tell() > MAX_BLOB:
+                    raise HTTPException(413, "File quá lớn.")
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            raise HTTPException(404, "File tải lên đã hết hạn, hãy chọn lại file.")
+        print(f"[blob] tải về lỗi {error.code}: {error.read()[:300]!r}", file=sys.stderr)
+        raise HTTPException(502, "Không lấy được file từ kho lưu tạm, hãy thử lại.")
+    except (urllib.error.URLError, TimeoutError) as error:
+        print(f"[blob] tải về lỗi: {error!r}", file=sys.stderr)
+        raise HTTPException(502, "Không lấy được file từ kho lưu tạm, hãy thử lại.")
+
+
+def blob_delete(pathname: str) -> None:
+    body = json.dumps({"urls": [pathname]}).encode()
+    with _blob_http.open(blob_request(f"{BLOB_API}/delete", body), timeout=30):
+        pass
 
 
 def client_token(token: str, pathname: str) -> str:

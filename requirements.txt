@@ -7,4 +7,3 @@ pillow==13.0.0
 pdf2docx==0.5.13
 pymupdf==2.2
 fonttools==4.69.1
-vercel-blob==0.6.5

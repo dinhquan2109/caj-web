@@ -278,23 +278,36 @@ UPLOAD = "uploads/0b6f2a0e-5c1d-4e2a-9f3b-1234567890ab.caj"
 @pytest.fixture
 def fake_blob(monkeypatch):
     """Kho Blob giả: lưu file trong bộ nhớ, ghi lại file đã xoá."""
-    import contextlib
-    import vercel.blob.sync as sync
-    from vercel.blob import errors
+    import urllib.error
+    import app as app_module
 
-    store, deleted = {}, []
+    store, deleted, requests = {}, [], []
 
-    @contextlib.contextmanager
-    def stream_blob(pathname, *, access):
-        assert access == "private"
-        if pathname not in store:
-            raise errors.BlobNotFoundError()
-        data = store[pathname]
-        yield (data[i:i + 1000] for i in range(0, len(data), 1000))
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    def open_(request, timeout):
+        requests.append(request)
+        assert request.get_header("Authorization") == f"Bearer {FAKE_TOKEN}"
+        if request.data is None:
+            prefix = "https://abcstore123.private.blob.vercel-storage.com/"
+            assert request.full_url.startswith(prefix)
+            pathname = request.full_url[len(prefix):]
+            if pathname not in store:
+                raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, io.BytesIO())
+            return Response(store[pathname])
+        assert request.full_url == "https://vercel.com/api/blob/delete"
+        for pathname in json.loads(request.data)["urls"]:
+            deleted.append(pathname)
+            store.pop(pathname, None)
+        return Response(b"")
 
     monkeypatch.setenv("BLOB_READ_WRITE_TOKEN", FAKE_TOKEN)
-    monkeypatch.setattr(sync, "stream_blob", stream_blob)
-    monkeypatch.setattr(sync, "delete_blob", lambda pathname: (deleted.append(pathname), store.pop(pathname, None)))
+    monkeypatch.setattr(app_module._blob_http, "open", open_)
     return store, deleted
 
 
