@@ -323,6 +323,13 @@ def stream(path: Path):
             yield chunk
 
 
+@app.get("/api/health")
+def health():
+    """Dung lượng ổ tạm còn trống, để biết file lớn cỡ nào chuyển được."""
+    usage = shutil.disk_usage(tempfile.gettempdir())
+    return {"tmp_free_mb": usage.free // 2**20, "tmp_total_mb": usage.total // 2**20}
+
+
 @app.get("/background.webp")
 def background():
     return FileResponse(ROOT / "static" / "background.webp", media_type="image/webp")
