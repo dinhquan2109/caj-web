@@ -5,5 +5,7 @@ PyPDF2==2.2.0
 imagesize==1.3.0
 pillow==13.0.0
 pdf2docx==0.5.13
-pymupdf==2.2
+pymupdf==1.28.2  # bản 2.x kéo theo onnxruntime, làm gói trên Vercel vượt 500 MB
 fonttools==4.69.1
+numpy==2.5.5
+opencv-python-headless==5.1.0.95
